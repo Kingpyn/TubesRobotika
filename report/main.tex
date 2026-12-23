@@ -1,0 +1,455 @@
+\documentclass[journal]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{graphicx,booktabs,array,multirow}
+\usepackage{cite,url,xcolor,balance}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figures/}}
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[#1]}}}
+\newcommand{\x}{\tilde{\bm x}}
+\newcommand{\T}{^{\mathsf T}}
+\newcommand{\Nm}{\ensuremath{\,\mathrm{N\,m}}}
+\newcommand{\pms}{\,{\scriptstyle\pm}\,}
+\input{fields}
+
+\begin{document}
+\title{Swing-Up and Balance Control of an Underactuated Two-Link Acrobot: Energy-Based Control with LQR vs.\ Soft Actor-Critic}
+\author{Dahayu~Aqila~Suseno~(13223030), Miftah~Fauzaan~Maryono~(13223041), Nashwa~Rahmadian~Prastika~(13223085), and~Davin~Gunawan~(13223092)%
+\thanks{EL4033 Robotics project (2026--2027/I), Institut Teknologi Bandung. Lecturers: Anggera Bayuwindra and Hilton Tnunay.}%
+\thanks{Code: \RepoURL}%
+\thanks{Video: \VideoURL}}
+\markboth{EL4033 Robotics Project, December 2026}{Swing-Up and Balance Control of an Underactuated Two-Link Acrobot}
+\maketitle
+
+\begin{abstract}
+An acrobot is a two-link arm with a motor at the elbow only. We compare two ways to swing it from the hanging position to the upright position and keep it there under a 40\Nm{} torque limit. The classical controller combines energy shaping, partial feedback linearisation, and a linear quadratic regulator (LQR). The deep-learning controller replaces the swing-up law with a soft actor-critic (SAC) policy trained for 150\,000 steps on each of five seeds and keeps the same LQR for balancing. Both run at 50\,Hz in the same simulator, on the same initial states and disturbances. With the gains published in Drake, the classical controller succeeds in 98\% of nominal trials and reaches the upright box in 4.50\,s; SAC+LQR succeeds in 100\% and needs 3.09\,s and 72\% less control effort. Both enter the LQR region after 1.8\,s; the time gap arises after that, because every classical trial leaves the region at least once and no SAC trial does. Retuning four classical gains removes most of SAC's robustness advantage under mass mismatch, but SAC stays faster and recovers from more initial configurations. A trajectory-optimisation reference uses ten times less effort than SAC but converges from only 21\% of the tested configurations. Two failures common to all controllers come from the shared LQR, and linear analysis explains both: instability when the outer link has less than 65\% of its nominal mass, and loss of balance when the sensor noise standard deviation exceeds about 0.005 (rad and rad/s).
+\end{abstract}
+\begin{IEEEkeywords}
+Acrobot, underactuated robots, energy-based control, LQR, soft actor-critic, reinforcement learning.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\IEEEPARstart{A}{n} underactuated robot has fewer actuators than degrees of freedom, so it cannot follow an arbitrary trajectory. Walking robots, gymnastic robots, and arms with a failed joint are in this class. The acrobot is its standard small example: two links, a free shoulder, and a motor at the elbow (Fig.~\ref{fig:robot}). Swinging it up requires pumping energy through the elbow, and balancing it requires stabilising an equilibrium that is unstable in two directions. This paper asks a specific question: \emph{when the balancing controller is fixed, what does a learned swing-up policy gain or lose against a model-based swing-up law?}
+
+\subsection{Classical approaches}
+Spong introduced partial feedback linearisation (PFL) for underactuated robots~\cite{spong1994} and used it to swing up the acrobot before switching to a linear controller~\cite{spong1995}. Fantoni \emph{et al.} derived an energy-based law for the pendubot, the same arm with the motor at the shoulder, from its passivity~\cite{fantoni2000}. Xin and Kaneda analysed the convergence of the energy-based law on the acrobot and gave conditions on its gains~\cite{xin2007}. These laws are cheap to evaluate and come with continuous-time analysis, but they do not optimise time or effort. The current classical state of the art (SotA) plans a trajectory offline, for example with control-limited differential dynamic programming~\cite{tassa2014}, and tracks it with a time-varying LQR (TVLQR). LQR-trees extend this idea to many initial states by verifying a region of attraction around each trajectory~\cite{tedrake2010}. Wiebe \emph{et al.} benchmarked PFL, TVLQR, and iterative-LQR controllers on an open-source acrobot and pendubot, and model-predictive tracking of an iterative-LQR trajectory was the most robust on the acrobot~\cite{wiebe2024}.
+
+\subsection{Learning-based approaches}
+The acrobot entered reinforcement learning (RL) through Sutton's experiments with coarse coding, where the task was only to lift the tip above a line~\cite{sutton1996}. Swing-up \emph{and} balance with continuous torque is harder. SAC, an off-policy actor-critic method that maximises return plus policy entropy~\cite{haarnoja2018}, with automatic temperature tuning~\cite{haarnoja2018apps}, is a common choice. The ``AI Olympics with RealAIGym'' competitions compared such methods on one double pendulum. In the first edition, one team used SAC for the swing-up and an LQR for balancing, which is the structure we study, and TVLQR was the baseline~\cite{ijcai2024}. The second edition had four RL finalists on the acrobot~\cite{wiebe2026}: MC-PILCO, which learns a Gaussian-process model from data~\cite{amadio2022}; AR-EAPO, an average-reward maximum-entropy method~\cite{choe2024}; and two SAC variants, one with a velocity-history encoder~\cite{faust2024} and one with evolutionary fine-tuning~\cite{cali2024}.
+
+Table~\ref{tab:sota} lists the published acrobot scores. In simulation, SAC+LQR and TVLQR were close. On hardware, the three SAC controllers failed or nearly failed, while TVLQR, MC-PILCO, and AR-EAPO swung the robot up.
+
+\begin{table}[t]
+\caption{Published acrobot scores in the RealAIGym competitions}
+\label{tab:sota}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llccc@{}}
+\toprule
+Edition & Controller & Sim.\ perf. & Sim.\ robust. & Hardware \\
+\midrule
+\multirow{3}{*}{2023~\cite{ijcai2024}} & TVLQR (baseline) & 0.800 & 0.861 & 0.821 \\
+ & SAC+LQR & 0.811 & 0.820 & no swing-up \\
+ & MC-PILCO & 0.869 & 0.595 & 0.817 \\
+\midrule
+\multirow{4}{*}{2024~\cite{wiebe2026}} & History SAC & 0.66 & 0.75 & 0.03 (1/10) \\
+ & AR-EAPO & 0.63 & 0.73 & 0.34 (8/10) \\
+ & Evolutionary SAC & 0.52 & 0.69 & 0.00 \\
+ & MC-PILCO & 0.31 & 0.24 & 0.36 (10/10) \\
+\bottomrule
+\end{tabular}
+\\[2pt]\parbox{0.95\columnwidth}{\scriptsize Scores lie in $[0,1]$. The two editions used different rules and score weights, so compare rows only within one edition. In brackets: successful hardware trials.}
+\end{table}
+
+\subsection{Contributions}
+The competitions compare complete controllers, so the effect of the swing-up strategy is mixed with that of the balancing controller, gains, and tuning effort. We isolate it:
+\begin{enumerate}
+\item an implementation of energy-based and SAC swing-up around \emph{one} shared LQR and switching rule, tested on identical scenarios with five training seeds;
+\item an analysis that separates the failures caused by the shared LQR from those of the swing-up, and explains the torque chattering of the energy law by its sampling rate;
+\item two controls on the comparison: the classical law with retuned gains, and a trajectory-optimisation reference that represents the classical SotA in our simulator.
+\end{enumerate}
+
+\section{Problem Formulation and Modelling}
+\subsection{Robot, environment, and task}
+\begin{figure}[t]
+\centering
+\begin{minipage}[c]{0.44\columnwidth}\includegraphics[width=\linewidth]{schematic}\end{minipage}\hfill
+\begin{minipage}[c]{0.54\columnwidth}\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Parameter & Link 1 & Link 2 \\
+\midrule
+mass $m_i$ [kg] & 1 & 1 \\
+length $l_i$ [m] & 1 & 2 \\
+centre of mass $l_{ci}$ [m] & 0.5 & 1 \\
+inertia $I_{ci}$ [kg\,m$^2$] & 0.083 & 0.33 \\
+friction $b_i$ [N\,m\,s/rad] & 0.1 & 0.1 \\
+\bottomrule
+\end{tabular}\end{minipage}
+\caption{The acrobot and its parameters, the defaults of the Drake simulator~\cite{drake}. $g=9.81$\,m/s$^2$; $I_{ci}$ is taken about the centre of mass.}
+\label{fig:robot}
+\end{figure}
+
+The robot moves in a vertical plane without contact. The shoulder angle $q_1$ is measured from the downward vertical and $q_2$ is the elbow angle relative to link~1. The state is $\bm x=[q_1,q_2,\dot q_1,\dot q_2]\T$ and the input is the elbow torque $u$. We assume rigid links, viscous joint friction, an ideal torque source, and measurement of the full state, exact except in the noise experiment. The controller runs at $\Delta t=20$\,ms with a zero-order hold.
+
+\textbf{Problem.} Given $\dot{\bm x}=\bm f(\bm x,u)$ and $\bm x(0)$ near the hanging state $\bm 0$, find a feedback law $u_k=\pi(\bm x_k)$ with
+\begin{equation}
+|u_k|\le u_{\max}=40\Nm
+\label{eq:limit}
+\end{equation}
+that reaches the upright state $\bm x^*=[\pi,0,0,0]\T$ and stays there. With the wrapped error $\x=[e_1,e_2,\dot q_1,\dot q_2]\T$, $e_1=\operatorname{wrap}(q_1-\pi)$, and $e_2=\operatorname{wrap}(q_2)$, define the upright box
+\begin{equation}
+\mathcal B=\{\bm x:\ |e_1|,|e_2|<0.2\ \text{rad},\ |\dot q_1|,|\dot q_2|<1\ \text{rad/s}\}.
+\label{eq:box}
+\end{equation}
+A trial \emph{succeeds} if $\bm x\in\mathcal B$ at every sample of the last 2\,s of a 15\,s episode.
+
+\subsection{Dynamics}
+Let $I_1=I_{c1}+m_1l_{c1}^2$, $I_2=I_{c2}+m_2l_{c2}^2$, $\kappa=m_2l_1l_{c2}$, and write $s_i,c_i$ for sines and cosines. Lagrange's equations give
+\begin{equation}
+\bm M(\bm q)\ddot{\bm q}+\bm h(\bm q,\dot{\bm q})=\begin{bmatrix}0\\1\end{bmatrix}u+\begin{bmatrix}1\\0\end{bmatrix}\tau_d,
+\label{eq:eom}
+\end{equation}
+\begin{equation*}
+\bm M=\begin{bmatrix}I_1+I_2+m_2l_1^2+2\kappa c_2 & I_2+\kappa c_2\\ I_2+\kappa c_2 & I_2\end{bmatrix},
+\end{equation*}
+\begin{align*}
+h_1&=-\kappa s_2(2\dot q_1\dot q_2+\dot q_2^2)+b_1\dot q_1\\
+&\quad+(m_1l_{c1}+m_2l_1)gs_1+m_2l_{c2}gs_{12},\\
+h_2&=\kappa s_2\dot q_1^2+b_2\dot q_2+m_2l_{c2}gs_{12},
+\end{align*}
+where $\tau_d$ is a disturbance torque on the shoulder. The first row has no control input, which is the underactuation constraint. The simulator integrates (\ref{eq:eom}) with a fourth-order Runge--Kutta method and four substeps per control period.
+
+\subsection{Energy and linearisation}
+The mechanical energy is $E=\tfrac12\dot{\bm q}\T\bm M\dot{\bm q}-(m_1l_{c1}+m_2l_1)gc_1-m_2l_{c2}gc_{12}$. It equals $-24.5$\,J when hanging and $E_d=24.5$\,J at $\bm x^*$, so the elbow must add 49\,J plus friction losses. The linearisation $(\bm A,\bm B)$ at $\bm x^*$ has eigenvalues $\{5.73,\ 2.23,\ -2.25,\ -6.49\}$: two unstable modes and one input. The pair $(\bm A,\bm B)$ is controllable, so a linear controller can balance the arm locally.
+
+\subsection{Performance metrics}
+We report the success rate; the time to upright $t_{\text{up}}$, after which the state never leaves $\mathcal B$ (successful trials only); the effort $J_u=\int u^2dt$; the computation time per control step; and the success rate under mass mismatch, sensor noise, and pushes.
+
+\section{Methods}
+Both controllers use the structure in Fig.~\ref{fig:block}. Only the swing-up block differs.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize,>={Latex[length=1.8mm]},
+ b/.style={draw,rounded corners=1.5pt,minimum height=7mm,align=center,inner sep=3pt},node distance=4mm]
+\node[b,fill=blue!8,text width=31mm] (e) {energy shaping + PFL\\(classical, Sec.~III-B)};
+\node[b,fill=orange!18,text width=31mm,below=1.6mm of e] (s) {SAC actor network\\(learned, Sec.~III-C)};
+\node[b,text width=31mm,below=4.5mm of s] (l) {LQR $u=-\bm K\x$\\(shared, Sec.~III-A)};
+\draw[dashed,gray] ($(e.north west)+(-1.2mm,1.2mm)$) rectangle ($(s.south east)+(1.2mm,-1.2mm)$);
+\node[gray,anchor=south] at ($(e.north)+(0,1.2mm)$) {one of the two};
+\node[b,right=9mm of $(s.east)!0.5!(l.east)$,text width=17mm] (sw) {switch\\$V(\x)<c$?};
+\node[b,right=4mm of sw,text width=12.5mm] (p) {limit (\ref{eq:limit}),\\acrobot};
+\draw[->] ($(s.north east)+(1.2mm,0.8mm)$) -| node[pos=0.2,above]{no} (sw.north);
+\draw[->] (l.east) -| node[pos=0.12,above]{yes} (sw.south);
+\draw[->] (sw) -- node[above]{$u$} (p);
+\coordinate (fb) at ($(l.south)+(0,-3.2mm)$);
+\draw[->] (p.south) |- node[pos=0.72,above]{state $\bm x$, 50\,Hz} (fb) -| ($(l.west)+(-3.5mm,0)$) -- (l.west);
+\draw[->] ($(l.west)+(-3.5mm,0)$) |- ($(s.north west)+(-1.2mm,0.8mm)$);
+\end{tikzpicture}
+\caption{Controller structure. The swing-up law acts outside the capture region $V(\x)<c$; the same LQR acts inside it.}
+\label{fig:block}
+\end{figure}
+
+\subsection{Shared balancing controller}
+The LQR minimises $\int(\x\T\bm Q\x+Ru^2)dt$ with $\bm Q=\operatorname{diag}(10,10,1,1)$ and $R=1$. With the Riccati solution $\bm S$ it gives
+\begin{equation}
+u=-\bm K\x,\quad \bm K=R^{-1}\bm B\T\bm S,
+\label{eq:lqr}
+\end{equation}
+which evaluates to $\bm K=[-278.4,\,-112.3,\,-119.7,\,-56.8]$. The function $V(\x)=\x\T\bm S\x$ decides the hand-over: the LQR is active while $V<c$, and the swing-up law resumes if the state leaves the region. We use $c=1000$, the default of the Drake implementation~\cite{drake}.
+
+\subsection{Classical swing-up: energy shaping with PFL}
+The law follows Spong~\cite{spong1995} as implemented in Drake~\cite{drake}. With $\tilde E=E-E_d$ and $\bar M_{22}=M_{22}-M_{12}^2/M_{11}$,
+\begin{align}
+u_e&=-k_e\tilde E\,\dot q_2,\label{eq:ue}\\
+u_p&=\bar M_{22}(-k_pq_2-k_d\dot q_2)+h_2-\tfrac{M_{12}}{M_{11}}h_1,\label{eq:up}\\
+u&=u_e+u_p.\nonumber
+\end{align}
+$u_e$ drives the energy towards $E_d$. $u_p$ linearises the elbow dynamics (collocated PFL) and pulls the elbow straight, so that the arm passes the top nearly stretched. The default gains are $k_e=5$, $k_p=50$, and $k_d=5$. They were published for this robot, not chosen by us.
+
+\subsection{Learned swing-up: soft actor-critic}
+\textbf{Input and output.} The actor receives $\bm o=[\cos q_1,\sin q_1,\cos q_2,\sin q_2,\dot q_1/10,\dot q_2/10]$, which has no jump at $\pm\pi$, and outputs $a\in[-1,1]$ with $u=a\,u_{\max}$.
+
+\textbf{Network.} The actor is a multilayer perceptron, $6\to256\to256\to2$ with ReLU units (68\,098 parameters). Its outputs are the mean and log standard deviation of a Gaussian that is squashed by $\tanh$. Two critics $Q_{\theta_{1,2}}(\bm o,a)$ have the shape $7\to256\to256\to1$.
+
+\textbf{Reward.} Each control step costs
+\begin{equation}
+r=-0.1\bigl[e_1^2+0.5e_2^2+0.01(\dot q_1^2+\dot q_2^2)+0.01a^2\bigr]
+\label{eq:reward}
+\end{equation}
+and reaching $\mathcal B$ adds $+10$ and ends the episode. During training the LQR takes over inside $V<c$, exactly as in deployment, and its costs are added to the reward of the agent step that triggered it. If the state leaves the region, control returns to the agent. The agent is therefore paid for arriving in states that the LQR can stabilise.
+
+\textbf{Losses.} With target critics $\bar\theta$, temperature $\alpha$, terminal flag $d$, and $a'\sim\pi_\phi(\cdot|\bm o')$,
+\begin{align}
+y&=r+\gamma(1-d)\bigl[\min_iQ_{\bar\theta_i}(\bm o',a')-\alpha\log\pi_\phi(a'|\bm o')\bigr],\nonumber\\
+L_Q&=\textstyle\sum_i\mathbb E\bigl[(Q_{\theta_i}(\bm o,a)-y)^2\bigr],\nonumber\\
+L_\pi&=\mathbb E\bigl[\alpha\log\pi_\phi(a|\bm o)-\min_iQ_{\theta_i}(\bm o,a)\bigr],\nonumber\\
+L_\alpha&=-\mathbb E\bigl[\alpha(\log\pi_\phi(a|\bm o)+\bar{\mathcal H})\bigr],\quad\bar{\mathcal H}=-1.
+\end{align}
+
+\textbf{Data and procedure.} There is no external data set. Each seed collects 150\,000 transitions in the nominal simulator, the first 5\,000 with uniform random actions. 70\% of the training episodes start near the hanging state and 30\% from a uniformly random configuration. Every 5\,000 steps the deterministic policy is validated on 10 fixed initial states, and the checkpoint with the highest success, then return, is kept. The test scenarios of Section~V use other random seeds, so training, validation, and test states are disjoint. Table~\ref{tab:hyper} lists the settings.
+
+\begin{table}[t]
+\caption{SAC training settings}
+\label{tab:hyper}
+\centering\footnotesize
+\begin{tabular}{@{}llll@{}}
+\toprule
+Optimiser, rate & Adam, $3\times10^{-4}$ & Batch size & 256 \\
+Discount $\gamma$ & 0.99 & Replay buffer & 150\,000 \\
+Target update $\tau$ & 0.005 & Updates per step & 1 \\
+Steps per seed & 150\,000 & Seeds & 0, 1, 2, 3, 4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Controls on the comparison}
+\textbf{Retuned classical gains.} Comparing a trained policy with default gains favours the policy. We therefore ran a grid of 48 settings ($k_e\in\{1,2,5,10\}$, four $(k_p,k_d)$ pairs, $c\in\{300,1000,3000\}$) on 50 separate initial states and kept the setting with the highest success, then lowest effort: $k_e=2$, $k_p=10$, $k_d=2$, $c=3000$. We call it \emph{Energy+LQR (tuned)}.
+
+\textbf{SotA reference.} \emph{TrajOpt+TVLQR} plans a 3\,s swing-up with control-limited iterative LQR~\cite{tassa2014}, minimising effort with a terminal penalty on $\x$, and tracks it with a TVLQR whose terminal cost is $\bm S$. After 3\,s the shared LQR takes over. The controller is indexed by time and cannot restart after a fall.
+
+\section{Analysis}
+\subsection{Energy shaping and passivity}
+Along (\ref{eq:eom}) with $\tau_d=0$ the energy obeys
+\begin{equation}
+\dot E=\dot q_2u-b_1\dot q_1^2-b_2\dot q_2^2.
+\label{eq:edot}
+\end{equation}
+We checked (\ref{eq:edot}) on a simulated trajectory; the largest deviation, 12\,W, is 1.9\% of the peak power. For $W=\tfrac12\tilde E^2$ and $u=u_e+u_p$,
+\begin{equation}
+\dot W=-k_e\tilde E^2\dot q_2^2+\tilde E\,\dot q_2u_p-\tilde E(b_1\dot q_1^2+b_2\dot q_2^2).
+\label{eq:wdot}
+\end{equation}
+Only the first term is never positive. The PFL term has no fixed sign, and friction works against the controller while $\tilde E<0$. $W$ is thus not a Lyapunov function for the complete law with saturation. In the nominal trials, the actuator power $\dot q_2u$ had the sign that reduces $|\tilde E|$ in 78\% of the swing-up samples.
+
+\subsection{Effect of the sampling rate on the energy law}
+Substituting (\ref{eq:ue}) and (\ref{eq:up}) into the elbow equation gives, without saturation,
+\begin{equation}
+\ddot q_2=-k_pq_2-\Bigl(k_d+\frac{k_e\tilde E}{\bar M_{22}}\Bigr)\dot q_2 .
+\label{eq:elbow}
+\end{equation}
+The energy term is velocity feedback with a gain proportional to $\tilde E$. Holding $u$ over $\Delta t$ and neglecting $k_pq_2$ multiplies $\dot q_2$ by $1-\Delta t(k_d+k_e\tilde E/\bar M_{22})$ in each step. The velocity changes sign and grows if this factor is below $-1$, that is, if
+\begin{equation}
+\tilde E>\frac{\bar M_{22}}{k_e}\Bigl(\frac{2}{\Delta t}-k_d\Bigr).
+\label{eq:sample}
+\end{equation}
+$\bar M_{22}$ is smallest, 0.166\,kg\,m$^2$, for the stretched arm. The default gains at 50\,Hz then tolerate an energy surplus of 3.1\,J, which is 6\% of the energy to be added, and the retuned gains tolerate 8.1\,J. At $\Delta t=2$\,ms the default gains tolerate 33\,J. Published continuous-time gains therefore should chatter in our 50\,Hz loop. Section~V-C confirms it.
+
+\subsection{LQR stability and region of attraction}
+The closed-loop eigenvalues are $\{-10.1,\ -4.24,\ -2.24\pm0.04j\}$, so the upright state is locally exponentially stable. By the Cauchy--Schwarz inequality, $|\bm K\x|\le\sqrt{\bm K\bm S^{-1}\bm K\T}\sqrt V$, and the LQR does not saturate while
+\begin{equation}
+V\le\frac{u_{\max}^2}{\bm K\bm S^{-1}\bm K\T}=88.5 .
+\end{equation}
+To estimate the region of attraction we sampled 200\,000 states of the nonlinear, saturated closed loop and took the smallest $V$ at which $\dot V\ge0$: $\rho=68.1$. This is a sampled estimate, not a proof. The hand-over level $c=1000$ is 15 times larger, so entering the capture region does not guarantee capture. The region is also very thin: the eigenvalues of $\bm S$ range from 0.08 to $2.4\times10^4$, and a state with $V<1000$ can still have an elbow error above 1\,rad.
+
+\subsection{Mass mismatch}
+Let the plant have $m_2'=\mu m_2$ (and $I_{c2}'=\mu I_{c2}$) while $\bm K$ stays nominal. Fig.~\ref{fig:eig}(a) shows the spectral radius of the sampled loop $\bm A_d(\mu)-\bm B_d(\mu)\bm K$. It is below one only for
+\begin{equation}
+0.65<\mu<1.79 .
+\end{equation}
+At $\mu=0.6$ the continuous-time loop has poles at $+1.21\pm 10.5j$. No swing-up law can succeed there, because the goal itself is unstable under the shared LQR. At $\mu=1.4$ the loop is stable, but its slowest pole moves from $-2.24$ to $-0.58$, which predicts slow settling.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{eigen_sampling}
+\caption{(a) Spectral radius of the LQR loop when the mass of link~2 differs from the model; circles mark the tested ratios. (b) Effort of the energy law with unchanged default gains and a faster control loop.}
+\label{fig:eig}
+\end{figure}
+
+\subsection{Sensor noise}
+With measurement noise $\bm n_k\sim\mathcal N(\bm 0,\sigma^2\bm I)$ the balanced loop is $\x_{k+1}=(\bm A_d-\bm B_d\bm K)\x_k-\bm B_d\bm K\bm n_k$. Its stationary covariance $\bm P$ solves a discrete Lyapunov equation, and the standard deviations of $(e_1,e_2,\dot q_1,\dot q_2)$ are
+\begin{equation}
+(3.8,\ 8.3,\ 29,\ 59)\,\sigma .
+\label{eq:noise}
+\end{equation}
+The elbow velocity is the critical component. At $\sigma=0.006$ its standard deviation is 0.36\,rad/s, and it must stay within $\pm1$\,rad/s for 100 samples. A Monte Carlo run of the linear model predicts success rates of 100, 99.7, 69, 9, and 0.3\% for $\sigma=0.002$ to $0.010$, for \emph{any} swing-up law.
+
+\subsection{Complexity and guarantees}
+The actor needs 67\,584 multiplications per step, against roughly $10^2$ for the energy law. Both costs are constant. SAC has a convergence result for soft policy iteration in the tabular case~\cite{haarnoja2018}, but none for neural networks. The learned swing-up therefore has no stability certificate, and its evidence is empirical.
+
+\section{Experiments and Results}
+\subsection{Setup}
+All controllers face the same initial states, noise sequences, and disturbances, with 50 trials per condition:
+\begin{itemize}
+\item \textbf{E1} nominal swing-up from $\bm x(0)\in[-0.1,0.1]^4$;
+\item \textbf{E2} plant mass ratio $\mu\in\{0.6,0.8,1,1.2,1.4\}$;
+\item \textbf{E3} noise $\sigma\in\{0,2,\dots,10\}\times10^{-3}$ on angles [rad] and velocities [rad/s];
+\item \textbf{E4} a 0.1\,s torque pulse of 0 to 20\Nm{} on the shoulder while balancing, 12\,s horizon;
+\item \textbf{E5} computation time of one control step.
+\end{itemize}
+The code uses Python with SciPy~\cite{scipy} and PyTorch~\cite{pytorch}. Training and E1--E5 for the two main controllers ran on a Windows~11 laptop without a GPU. SAC results are mean $\pm$ standard deviation over the five seeds. The classical controllers are deterministic, so their spread is over the 50 initial states.
+
+\subsection{Training}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{training}
+\caption{SAC validation return and success on 10 initial states per seed.}
+\label{fig:training}
+\end{figure}
+Every seed first reached 100\% validation success between 10\,000 and 20\,000 steps, that is, after 200 to 400\,s of simulated agent time (Fig.~\ref{fig:training}). Training was not monotone. Seeds 3 and 4 dropped back to 0\% (at 35\,000 and 40\,000 steps) and recovered, so keeping the best checkpoint was necessary. One seed took $59.3\pm0.1$\,min.
+
+\subsection{Nominal swing-up}
+\begin{table}[t]
+\caption{Nominal swing-up (E1, 50 initial states)}
+\label{tab:nominal}
+\centering\scriptsize
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+ & Energy+LQR & Energy+LQR & SAC+LQR & TrajOpt \\
+ & (default) & (tuned) & (5 seeds) & +TVLQR \\
+\midrule
+Success [\%] & 98 & 100 & $100\pms0$ & 100 \\
+$t_{\text{up}}$ [s] & $4.50\pms1.41$ & $4.08\pms0.26$ & $3.09\pms0.21$ & $2.96\pms0.00$ \\
+$J_u$ [N$^2$m$^2$s] & $2984\pms1171$ & $1410\pms253$ & $837\pms39$ & $81\pms2$ \\
+LQR entries per trial & 2.8 & 1.0 & 1.0 & -- \\
+First entry held [\%] & 0 & 100 & 100 & -- \\
+First entry at [s] & 1.82 & 1.68 & 1.84 & -- \\
+Last entry at [s] & 2.74 & 1.68 & 1.84 & -- \\
+Settling after it [s] & 1.76 & 2.40 & 1.25 & -- \\
+Torque reversals [1/s] & 28.6 & 15.2 & 8.2 & -- \\
+Time per step [$\mu$s] & 109 & -- & 200 & -- \\
+\bottomrule
+\end{tabular}
+\\[2pt]\parbox{0.95\columnwidth}{\scriptsize Spread: over initial states for the deterministic controllers, over seed means for SAC. ``Held'': the state never leaves the capture region again. Reversals are counted outside the region. The tuned law runs the same code as the default one.}
+\end{table}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{time_response}
+\caption{Swing-up from one initial state. The dotted line marks the upright height. Two controllers turn the elbow by a full revolution, so $q_2$ settles at $-2\pi$, which is the same configuration as 0.}
+\label{fig:time}
+\end{figure}
+
+Table~\ref{tab:nominal} and Fig.~\ref{fig:time} give the results. All four controllers solve the nominal task. The difference between 49 and 50 successes is not significant (Fisher's exact test, $p=1.0$). Time and effort do differ: SAC+LQR is 1.4\,s faster than the default classical controller and uses 72\% less effort.
+
+\textbf{Where the time goes.} Both swing-ups enter the capture region at about the same time, 1.82 and 1.84\,s. With the default gains, none of the 50 first entries is held. In the median trial the state is outside for only 0.14\,s, but in 8 trials it stays away for more than 1\,s. All 250 SAC trials are held at the first entry. The 1.4\,s gap is the sum of the later final entry (0.90\,s) and slower settling under the LQR (0.51\,s). The learned policy does not lift the arm sooner; it hands it over in a better state. The retuned law also holds every first entry, but it hands over farther from the goal (median $V=2366$, against 629 to 811 for SAC) and takes the longest to settle.
+
+\textbf{Where the effort goes.} The default law reverses its torque 28.6 times per second during swing-up and is saturated in half of the samples. This is the chattering predicted by (\ref{eq:sample}). Running the same gains at 500\,Hz instead of 50\,Hz lowers the effort from 2986 to 955 (Fig.~\ref{fig:eig}(b)), close to SAC's 837. Most of SAC's effort advantage over the default law is therefore an effect of the 50\,Hz loop.
+
+\subsection{Robustness}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{robustness}
+\caption{Success rate (50 trials per point) under (a) mass mismatch, (b) sensor noise, and (c) pushes. The band is the range over SAC seeds. In (b) all controllers overlap from $\sigma=6\times10^{-3}$. In (c) the TrajOpt curve is the shared LQR alone, since the plan cannot be restarted.}
+\label{fig:robust}
+\end{figure*}
+\begin{table}[t]
+\caption{Success [\%] and time to upright [s] under disturbances}
+\label{tab:robust}
+\centering\footnotesize
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{@{}llcccccc@{}}
+\toprule
+ & & \multicolumn{2}{c}{Energy+LQR} & \multicolumn{2}{c}{Energy, tuned} & \multicolumn{2}{c}{SAC+LQR} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(l){7-8}
+\multicolumn{2}{@{}l}{Condition} & succ. & $t_{\text{up}}$ & succ. & $t_{\text{up}}$ & succ. & $t_{\text{up}}$ \\
+\midrule
+$\mu$ & 0.6 & 0 & -- & 0 & -- & $0\pms0$ & -- \\
+ & 0.8 & 40 & 6.87 & 100 & 5.06 & $100\pms0$ & $3.31\pms0.12$ \\
+ & 1.2 & 64 & 6.67 & 100 & 4.52 & $99.6\pms0.8$ & $4.46\pms1.07$ \\
+ & 1.4 & 68 & 8.16 & 86 & 5.88 & $97.6\pms4.8$ & $6.77\pms0.71$ \\
+\midrule
+$\sigma$ & 0.004 & 96 & 4.85 & 100 & 4.21 & $100\pms0$ & $3.26\pms0.20$ \\
+ & 0.006 & 62 & 8.51 & 62 & 8.57 & $62\pms0$ & $8.43\pms0.06$ \\
+ & 0.008 & 4 & 11.6 & 4 & 11.6 & $4\pms0$ & $11.6\pms0.0$ \\
+\midrule
+push & 8 & 100 & 2.81 & 100 & 2.81 & $100\pms0$ & $2.81\pms0.00$ \\
+{[N\,m]} & 12 & 100 & 3.13 & 62 & 6.73 & $96.8\pms6.4$ & $5.15\pms0.91$ \\
+ & 16 & 100 & 6.56 & 100 & 2.95 & $100\pms0$ & $5.63\pms0.68$ \\
+ & 20 & 92 & 5.62 & 86 & 6.56 & $100\pms0$ & $5.20\pms0.40$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Mass mismatch.} At $\mu=0.6$ all controllers fail, as Section~IV-D predicts. Between 0.8 and 1.4 the default classical controller loses up to 60 points, and SAC loses at most 2.4 on average. The retuned classical controller recovers 100\% at 0.8 and 1.2. Only at $\mu=1.4$ does a gap remain: 86\% (95\% Wilson interval 74 to 93\%) against 97.6\% for SAC. Even that gap depends on the seed, because one of the five policies scores 88\%.
+
+\textbf{Noise.} From $\sigma=0.006$ all controllers have the same success rate, 62, 4, and 0\%, against a linear prediction of 69, 9, and 0.3\%. In the last 2\,s only the LQR acts, and it receives the same noise in every run. The learned policy neither helps nor hurts.
+
+\textbf{Pushes.} Up to 8\Nm{} the LQR recovers without help and the results are identical. From 12\Nm{} the LQR alone succeeds in at most 8\% of the trials, and the arm must swing up again. No controller is uniformly best here. SAC averages at least 96.8\%, but one seed drops to 84\% at 12\Nm. The retuned classical law is the weakest at 12\Nm{} (62\%), although it beats the default gains under mass mismatch.
+
+\subsection{Convergence from arbitrary configurations}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{maps}
+\caption{Convergence from a $41\times41$ grid of initial configurations at rest (dark: upright during the last 1\,s of the run). (a) LQR alone near the goal, with level sets of $V$ at the estimated region of attraction and at the hand-over level. (b)--(e) All configurations. Panel (d) shows the SAC seed with the smallest converging set.}
+\label{fig:maps}
+\end{figure*}
+Fig.~\ref{fig:maps} starts the arm at rest from 1681 configurations. The LQR alone converges from 13\% of the zoomed window, in a thin strip that follows the level sets of $V$. The energy law converges from 86\% of all configurations with default gains and from 80\% with retuned gains. Its failures are scattered over the map, so the outcome depends sensitively on the initial state. The SAC policies converge from 97 to 100\% (mean 99.3\%). TrajOpt+TVLQR converges from 21\%, because its feedback is valid only near the planned path.
+
+\begin{table}[t]
+\caption{Spread over the SAC training seeds}
+\label{tab:seeds}
+\centering\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Seed & 0 & 1 & 2 & 3 & 4 \\
+\midrule
+Nominal $t_{\text{up}}$ [s] & 2.97 & 3.14 & 3.01 & 3.46 & 2.85 \\
+Nominal $J_u$ [N$^2$m$^2$s] & 826 & 827 & 776 & 862 & 891 \\
+Success at $\mu=1.4$ [\%] & 88 & 100 & 100 & 100 & 100 \\
+Success at 12\Nm{} push [\%] & 100 & 100 & 84 & 100 & 100 \\
+Converging configurations [\%] & 99.3 & 100 & 97.0 & 100 & 100 \\
+\bottomrule
+\end{tabular}
+\end{table}
+Table~\ref{tab:seeds} breaks the averages down. All seeds are equal in nominal success, and the two that lose trials under mass mismatch or pushes, 0 and 2, are the two whose maps contain non-converging configurations. With five seeds this is an observation, not a rule, but it suggests using the map to select a policy before deployment. Seed 4 has the best nominal return and was used in Fig.~\ref{fig:time}.
+
+\subsection{Computation time and reproducibility}
+One control step takes 109\,$\mu$s for the classical controller and 200\,$\mu$s for SAC in Python, which is 0.5\% and 1.0\% of the control period. The library overhead dominates both. We repeated E1--E4 on a second machine with a NumPy version of the actor. The SAC averages changed by at most 0.4 points, and the default classical controller by at most 4 points (40\% became 36\% at $\mu=0.8$). Its swing-up is sensitive to rounding errors, so differences of a few points should not be interpreted.
+
+\section{Discussion}
+\subsection{What the learned swing-up contributes}
+SAC did not rediscover the energy law. Its actuator power moves the energy towards $E_d$ in only 47 to 58\% of the swing-up samples, against 78\% for the classical law, and Fig.~\ref{fig:time} shows it overshooting $E_d$ by 60\,J before braking. What it learned is the interface: it delivers the arm to the LQR in states from which capture succeeds. The energy law has no such objective. It regulates the energy and the elbow angle, while capture depends on all four states through $V$, and Section~IV-C shows that the hand-over level is 15 times larger than the estimated region of attraction. The reward explains the difference, since the agent pays for every step after a failed hand-over.
+
+This has a practical consequence. The hand-over can also be repaired without learning. The retuned law, with softer elbow gains and a larger capture region, holds its first entry in every nominal trial. It then needs 2.4\,s to settle instead of 1.25\,s, which is why SAC remains faster.
+
+\subsection{How much of the advantage is tuning}
+Had we stopped at the default gains, we would have reported that SAC is far more robust to model error: 100\% against 40\% at $\mu=0.8$. The retuned controller removes that result. The advantages of SAC that survive are the time to upright (3.09\,s against 4.08\,s), the effort (837 against 1410), the converging set (99\% against 80\%), and the results at $\mu=1.4$ and after pushes of 12 and 20\Nm. The tuning cost was small: 48 settings with 50 simulated trials each, against one hour of training per seed. The energy law does need this step. Of the 48 settings, 10 reached at least 96\% success and 9 never succeeded. The best setting lies on the edge of our grid, so a finer search might improve the classical law further.
+
+\subsection{Limits set by the shared LQR}
+The two sharpest failures in Fig.~\ref{fig:robust} are not related to the swing-up. The LQR gain is destabilising below $\mu=0.65$, and (\ref{eq:noise}) shows that it amplifies velocity noise 59 times. Better training cannot move either limit. A lower-gain LQR, a state estimator, or gain scheduling on an identified mass could. The noise result also shows that identical results from five seeds need not be five independent confirmations: after the hand-over, all seeds run the same controller on the same noise.
+
+As a check on the hybrid structure, we removed the LQR and let each SAC actor act everywhere. No trial succeeded. The actors were never trained inside the capture region, so this shows only that the combined controller depends on the LQR for balance, not that SAC is unable to balance.
+
+\subsection{Comparison with the state of the art}
+TrajOpt+TVLQR is as fast as SAC with a tenth of the effort (81 against 837) and a peak planned torque of 11\Nm. SAC is therefore far from effort-optimal, which follows from (\ref{eq:reward}): the torque term is at most 0.001 per step, while the angle errors cost up to 1.5. The planned trajectory pays for its efficiency with coverage. It works from 21\% of the configurations and cannot recover from a fall. The published scores in Table~\ref{tab:sota} have the same pattern in simulation, with SAC+LQR and TVLQR within 0.05 of each other. They also contain the result that our study cannot reproduce: on hardware the SAC controllers failed to transfer, and TVLQR did not.
+
+\subsection{When to prefer which approach}
+\begin{itemize}
+\item \emph{Energy+LQR} suits a robot with a known model, a fast control loop, and little engineering time. It is interpretable, and (\ref{eq:sample}) tells the designer when its gains are too high for the loop rate.
+\item \emph{SAC+LQR} suits a robot with a good simulator that must recover from arbitrary configurations and large pushes. The cost is one hour of training per seed, seed-to-seed variation, and no guarantee for the swing-up.
+\item \emph{TrajOpt+TVLQR} suits a repeated motion from a known start where energy matters.
+\end{itemize}
+
+\subsection{Limitations and future work}
+The study is simulation only, with an ideal actuator, no delay, and full state measurement. The torque limit is generous: the planned swing-up needs 11 of the 40\Nm. The mass was the only mismatched parameter. SAC was trained on the nominal model without domain randomisation, and its hyperparameters were not tuned. The region-of-attraction estimate is sampled, not certified. The next steps are a lower torque limit, domain randomisation over mass and friction, a sums-of-squares certificate for the hand-over level~\cite{tedrake2010}, and a policy trained to balance without the LQR. A test on the open-source hardware of~\cite{wiebe2024} would show whether the simulated advantage of SAC survives transfer.
+
+\section{Conclusion}
+With the balancing controller fixed, a SAC swing-up policy was faster than an energy-based law, used less effort, and converged from nearly all configurations. It did not lift the arm sooner. It handed the arm to the LQR in better states, which its reward covers and the energy law ignores. Retuning the classical gains removed most of the difference under mass mismatch, and running the energy law faster removed most of the difference in effort against the default gains. The failures at low mass and high noise were set by the shared LQR and predicted by linear analysis. A learned swing-up is worth its training cost when recovery from arbitrary states is required. For a known start, trajectory optimisation reached the goal as fast with a tenth of the effort.
+
+\section*{Contribution Statement}
+\ifcontribfinal\else
+\noindent\todo{DRAFT: proposed split, to be corrected and confirmed by the group}
+\fi
+\begin{table}[h]
+\caption{Task decomposition and individual contributions}
+\label{tab:contrib}
+\centering\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\input{contributions}
+\end{table}
+
+\section*{Generative AI Declaration}
+We used Claude (Anthropic, claude.ai) in this project. \emph{Code:} it wrote the simulator, the controllers, the SAC implementation, and the experiment, analysis, and figure scripts. \emph{Experiments:} it proposed the experiment design; the group ran SAC training and experiments E1--E5 on its own laptop, and Claude ran the supplementary analysis (gain sweep, TrajOpt reference, hand-over statistics, eigenvalue and noise analysis, second-machine check) in its cloud workspace with the script \texttt{run\_supplementary.py}. \emph{Report:} it drafted the text, derivations, figures, and tables, and searched for and checked the references. \emph{Video:} it wrote the narration script, produced the graphics and captions, and edited the recordings made by the group members. The group is responsible for the content of this report.
+
+\balance
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+\end{document}

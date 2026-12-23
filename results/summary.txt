@@ -1,0 +1,9 @@
+
+==== SUMMARY ====
+Nominal success: Energy+LQR 98% | SAC+LQR 100 +/- 0%
+Time to upright: Energy+LQR 4.50 s | SAC+LQR 3.09 s
+Effort: Energy+LQR 2984 | SAC+LQR 837
+Compute time/call: Energy+LQR 109 us | SAC+LQR 200 us
+LQR ROA estimate rho = 68.1 (switch level 1000.0)
+Global convergence map (any q1,q2, zero velocity): Energy+LQR 86% | SAC+LQR 100%
+SAC training time per seed: 59.3 min

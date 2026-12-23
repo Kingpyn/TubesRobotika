@@ -1,0 +1,203 @@
+1
+00:00:03,770 --> 00:00:05,840
+Hello, I'm Dahayu.
+
+2
+00:00:05,870 --> 00:00:10,220
+Our project is about the acrobot, a robot arm with two links.
+
+3
+00:00:10,250 --> 00:00:13,903
+The shoulder turns freely, and only the elbow has a motor.
+
+4
+00:00:14,103 --> 00:00:18,873
+The task is to swing the arm from hanging to upright, and keep it there.
+
+5
+00:00:18,903 --> 00:00:22,337
+The motor torque is limited to 40 N m.
+
+6
+00:00:22,537 --> 00:00:26,307
+This is hard, because there are two joints but only one motor,
+
+7
+00:00:26,337 --> 00:00:28,570
+and the upright position is unstable.
+
+8
+00:00:28,770 --> 00:00:32,170
+We compare a classical controller with a deep learning controller.
+
+9
+00:00:32,200 --> 00:00:37,190
+Near the top, both use the same balancing controller, called LQR,
+
+10
+00:00:37,220 --> 00:00:39,437
+so we compare only the swing-up.
+
+11
+00:00:39,637 --> 00:00:41,977
+Hi, I'm Miftah.
+
+12
+00:00:42,007 --> 00:00:44,557
+The classical controller works with energy.
+
+13
+00:00:44,587 --> 00:00:47,997
+It pumps energy into the arm until there is just enough to reach the top,
+
+14
+00:00:48,027 --> 00:00:50,567
+and it pulls the elbow straight.
+
+15
+00:00:50,597 --> 00:00:52,803
+Near the top, the LQR takes over.
+
+16
+00:00:53,003 --> 00:00:55,093
+Our analysis found two limits.
+
+17
+00:00:55,123 --> 00:00:58,833
+First, this controller reacts too strongly for a 50 Hz loop,
+
+18
+00:00:58,863 --> 00:01:00,363
+so the motor torque chatters.
+
+19
+00:01:00,393 --> 00:01:05,337
+At 500 Hz, its effort drops by about two thirds.
+
+20
+00:01:05,537 --> 00:01:08,297
+Second, the LQR itself becomes unstable
+
+21
+00:01:08,327 --> 00:01:13,407
+when the second link has less than 65% of the expected mass.
+
+22
+00:01:13,437 --> 00:01:15,877
+No swing-up method can fix that.
+
+23
+00:01:15,907 --> 00:01:19,037
+Next, Nashwa will explain the learned controller.
+
+24
+00:01:19,237 --> 00:01:21,487
+Hi, I'm Nashwa.
+
+25
+00:01:21,517 --> 00:01:25,887
+The second controller replaces the energy method with a neural network,
+
+26
+00:01:25,917 --> 00:01:28,757
+trained with soft actor-critic, or SAC.
+
+27
+00:01:28,787 --> 00:01:31,507
+It reads the angles and speeds of both joints,
+
+28
+00:01:31,537 --> 00:01:33,403
+and outputs the motor torque.
+
+29
+00:01:33,603 --> 00:01:36,663
+It learns by trial and error in simulation.
+
+30
+00:01:36,693 --> 00:01:39,313
+Every step away from upright costs points,
+
+31
+00:01:39,343 --> 00:01:41,513
+and reaching the top gives a bonus.
+
+32
+00:01:41,543 --> 00:01:45,337
+We trained five networks, about one hour each on a laptop.
+
+33
+00:01:45,537 --> 00:01:47,927
+The network does not lift the arm faster.
+
+34
+00:01:47,957 --> 00:01:52,827
+Both arms reach the LQR region after 1.8 seconds.
+
+35
+00:01:52,857 --> 00:01:55,277
+But the classical arm always slips out again,
+
+36
+00:01:55,307 --> 00:01:57,227
+and the learned one never does.
+
+37
+00:01:57,257 --> 00:01:59,237
+Davin will show the results.
+
+38
+00:01:59,437 --> 00:02:02,507
+Hi, I'm Davin. We tested 50 starting states.
+
+39
+00:02:02,537 --> 00:02:05,407
+The classical controller succeeded in 98% of the trials,
+
+40
+00:02:05,437 --> 00:02:07,767
+and SAC in 100%.
+
+41
+00:02:07,797 --> 00:02:12,437
+SAC was also faster, 3.1 seconds against 4.5.
+
+42
+00:02:12,637 --> 00:02:15,757
+With a wrong link mass, SAC looked much more robust.
+
+43
+00:02:15,787 --> 00:02:19,767
+But after we retuned the classical gains, most of that gap disappeared.
+
+44
+00:02:19,797 --> 00:02:23,537
+Strong sensor noise breaks both at the same level.
+
+45
+00:02:23,737 --> 00:02:26,157
+Trajectory optimisation, the classical state of the art,
+
+46
+00:02:26,187 --> 00:02:29,017
+needs ten times less effort than SAC,
+
+47
+00:02:29,047 --> 00:02:32,970
+but works from only 21% of the starting positions.
+
+48
+00:02:33,170 --> 00:02:36,360
+So SAC is better when the robot must recover from anywhere.
+
+49
+00:02:36,390 --> 00:02:40,470
+The classical controller is simpler and needs no training.
+
+50
+00:02:40,500 --> 00:02:44,520
+Our study is simulation only, so the next step is real hardware.
+
+51
+00:02:44,550 --> 00:02:45,737
+Thank you for watching.
